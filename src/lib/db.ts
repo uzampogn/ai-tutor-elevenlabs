@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import type { Article } from './scraper';
+import { slugFromUrl } from './slug';
 import type { ArticleDigest } from './types';
 
 export interface ArticleRow extends Article {
@@ -49,11 +50,7 @@ export function isDbConfigured(): boolean {
   return sql !== null;
 }
 
-/** Canonical slug derivation (PK). Mirrors the blog URL shape. */
-export function slugFromUrl(u: string): string {
-  const m = u.match(/\/blog\/([^/?#]+)/);
-  return m ? m[1] : u;
-}
+export { slugFromUrl };
 
 let schemaReady: Promise<void> | null = null;
 export async function ensureSchema(): Promise<void> {
@@ -237,12 +234,6 @@ export async function upsertArticles(rows: ArticleRow[]): Promise<void> {
         pub_date = EXCLUDED.pub_date, description = EXCLUDED.description, body = EXCLUDED.body,
         summary = EXCLUDED.summary, hero_image = EXCLUDED.hero_image, updated_at = now()`;
   }
-}
-
-export async function deleteMissing(keepSlugs: string[]): Promise<void> {
-  if (!sql || keepSlugs.length === 0) return; // empty list → never wipe the table
-  await ensureSchema();
-  await sql`DELETE FROM articles WHERE slug <> ALL(${keepSlugs})`;
 }
 
 export async function readMeta(): Promise<KbMeta> {

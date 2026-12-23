@@ -2,6 +2,7 @@
 // No markdown library; the answer surface is small (bold, italics, paragraphs).
 // These functions are fully unit-testable and have no React/DOM dependencies.
 
+import { slugFromUrl as articleSlug } from './slug';
 import type { Article } from './scraper';
 
 export interface ParsedAnswer {
@@ -89,14 +90,7 @@ export function matchSources(answer: string, articles: Article[]): Article[] {
   return matched;
 }
 
-/**
- * Client-safe slug extraction (mirrors db.slugFromUrl, which lives in a
- * server-only module and must not be imported by components).
- */
-export function articleSlug(url: string): string {
-  const m = url.match(/\/blog\/([^/?#]+)/);
-  return m ? m[1] : url;
-}
+export { articleSlug };
 
 /**
  * Chips source-of-truth (spec/rag-retrieval-citations): when the chat response

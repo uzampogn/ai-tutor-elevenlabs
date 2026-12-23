@@ -34,7 +34,6 @@ describe('db.ts — no-op without DATABASE_URL', () => {
     expect(await db.getArticles()).toEqual([]);
     expect(await db.getKnownSummaries()).toEqual(new Map());
     await expect(db.upsertArticles([])).resolves.toBeUndefined();
-    await expect(db.deleteMissing(['x'])).resolves.toBeUndefined();
     expect(await db.readMeta()).toEqual({ lastSuccessfulFetch: null, lastError: null, embedBacklog: 0 });
     expect(postgresMock).not.toHaveBeenCalled();
     if (ORIGINAL_URL !== undefined) process.env.DATABASE_URL = ORIGINAL_URL;
@@ -50,9 +49,10 @@ describe('db.ts — queries', () => {
     );
   });
 
-  it('slugFromUrl extracts the /blog/<slug> segment', async () => {
+  it('slugFromUrl resolves the old and new URL of an article to the same slug', async () => {
     const db = await freshDb();
     expect(db.slugFromUrl('https://claude.com/blog/claude-opus-4-8?x=1')).toBe('claude-opus-4-8');
+    expect(db.slugFromUrl('https://claude.com/resources/articles/claude-opus-4-8?x=1')).toBe('claude-opus-4-8');
   });
 
   it('getArticles maps rows to the Article shape, ISO pubDate', async () => {
@@ -94,13 +94,6 @@ describe('db.ts — queries', () => {
         body: '', summary: 's', heroImage: '', hash: 'h' },
     ]);
     expect(lastSql()).toContain('ON CONFLICT (slug) DO UPDATE');
-  });
-
-  it('deleteMissing no-ops on an empty keep list (never wipes)', async () => {
-    const db = await freshDb();
-    sqlMock.mockClear();
-    await db.deleteMissing([]);
-    expect(sqlMock).not.toHaveBeenCalled();
   });
 
   it('serializes queries: concurrent callers never put two queries in flight at once', async () => {

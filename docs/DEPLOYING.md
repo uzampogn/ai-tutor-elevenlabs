@@ -28,9 +28,10 @@ Voice **input** uses ElevenLabs Scribe v2 Realtime (needs `ELEVENLABS_API_KEY`; 
 
 Supabase Postgres is the durable source of truth for the knowledge base (articles + their summaries), so a fresh serverless instance reads precomputed rows instead of re-scraping the blog and re-issuing ~24 summary calls on every cold start.
 
-- A daily [Vercel Cron](https://vercel.com/docs/cron-jobs) (`vercel.json` → `crons`, `0 6 * * *`) hits `/api/scrape/refresh` and is the only writer: it scrapes, summarizes only new/changed posts (a durable content hash skips unchanged ones), and upserts the result.
+- A daily [Vercel Cron](https://vercel.com/docs/cron-jobs) (`vercel.json` → `crons`, `0 6 * * *`) hits `/api/scrape/refresh` and is the only writer: it scrapes, summarizes only new/changed posts (a durable content hash skips unchanged ones), and upserts the result. Posts come from the RSS feed plus the index page at `claude.com/resources/articles`; stored articles are never pruned when they drop out of that window.
 - Reads are DB-first and self-heal: if the table is empty or stale (first deploy, a missed cron run, a DB hiccup), a read scrapes + summarizes inline and writes back, so the KB is never permanently empty.
-- On a scrape failure the app serves the last-good rows without resetting the freshness clock; `/api/scrape` exposes `status.stale` (age > 26h, i.e. a missed daily run) and `status.ageMs`, so a stuck scrape is observable rather than silent.
+- To fill a gap older than the feed covers (about six weeks), run `npm run kb:backfill -- --since YYYY-MM-DD` with the production `DATABASE_URL`, `ANTHROPIC_API_KEY` and `VOYAGE_API_KEY` in `.env.local`. It finds articles through the sitemap; add `--dry-run` to list them without writing.
+- On a scrape failure (including a run that finds no articles at all) the app serves the last-good rows without resetting the freshness clock; `/api/scrape` exposes `status.stale` (age > 26h, i.e. a missed daily run) and `status.ageMs`, so a stuck scrape is observable rather than silent.
 - The daily cadence is a Vercel Hobby cron limit; on Pro, tune `vercel.json` to a tighter schedule.
 
 Set `CRON_SECRET` and `DATABASE_URL` in the Vercel project for all of this to work in production.
