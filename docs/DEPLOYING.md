@@ -30,6 +30,7 @@ Supabase Postgres is the durable source of truth for the knowledge base (article
 
 - A daily [Vercel Cron](https://vercel.com/docs/cron-jobs) (`vercel.json` → `crons`, `0 6 * * *`) hits `/api/scrape/refresh` and is the only writer: it scrapes, summarizes only new/changed posts (a durable content hash skips unchanged ones), and upserts the result. Posts come from the RSS feed plus the index page at `claude.com/resources/articles`; the knowledge base keeps the 50 newest articles by publish date and prunes the rest.
 - Reads are DB-first and self-heal: if the table is empty or stale (first deploy, a missed cron run, a DB hiccup), a read scrapes + summarizes inline and writes back, so the KB is never permanently empty.
+- Each refresh embeds at most 3 articles (the Voyage free tier allows 3 requests a minute), so a large catch-up takes days to become retrievable. To drain the backlog at once, run `npm run kb:embed` with the production `DATABASE_URL` and `VOYAGE_API_KEY` in `.env.local`. It embeds only articles that are missing an up-to-date embedding and can be re-run to resume.
 - On a scrape failure (including a run that finds no articles at all) the app serves the last-good rows without resetting the freshness clock; `/api/scrape` exposes `status.stale` (age > 26h, i.e. a missed daily run) and `status.ageMs`, so a stuck scrape is observable rather than silent.
 - The daily cadence is a Vercel Hobby cron limit; on Pro, tune `vercel.json` to a tighter schedule.
 
