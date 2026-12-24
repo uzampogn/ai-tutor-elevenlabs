@@ -26,11 +26,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install Vercel CLI
-        run: npm install --global vercel@56.2.0
+        run: npm install --global vercel@69.10.0
 
       - name: Pull Vercel environment info
         run: vercel pull --yes --environment=preview --token=${{ secrets.VERCEL_TOKEN }}
@@ -62,11 +62,11 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
 
       - name: Install Vercel CLI
-        run: npm install --global vercel@56.2.0
+        run: npm install --global vercel@69.10.0
 
       - name: Pull Vercel environment info
         run: vercel pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
