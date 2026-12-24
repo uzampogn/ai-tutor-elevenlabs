@@ -242,6 +242,14 @@ export async function upsertArticles(rows: ArticleRow[]): Promise<void> {
   }
 }
 
+/** Keep the `keep` newest articles by publish date (dateless last) and delete the rest. */
+export async function pruneToLatest(keep: number): Promise<void> {
+  if (!sql) return;
+  await ensureSchema();
+  await sql`DELETE FROM articles WHERE slug NOT IN (
+    SELECT slug FROM articles ORDER BY pub_date DESC NULLS LAST, slug LIMIT ${keep})`;
+}
+
 export async function readMeta(): Promise<KbMeta> {
   if (!sql) return { lastSuccessfulFetch: null, lastError: null, embedBacklog: 0 };
   await ensureSchema();

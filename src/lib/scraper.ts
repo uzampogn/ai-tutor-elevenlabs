@@ -26,7 +26,6 @@ const CLAUDE_ORIGIN = 'https://claude.com';
 const ARTICLES_PATH = '/resources/articles'; // was /blog until Oct 2026
 const ARTICLES_INDEX = `${CLAUDE_ORIGIN}${ARTICLES_PATH}`;
 const ARTICLES_RSS = `${ARTICLES_INDEX}/rss.xml`;
-const SITEMAP = `${CLAUDE_ORIGIN}/sitemap.xml`;
 
 // --- DOM selectors (centralized so they're easy to update if claude.com drifts) ---
 const SEL_ARTICLE_LINK = `a[href^="${ARTICLES_PATH}/"]`; // index article cards
@@ -43,10 +42,12 @@ const SEL_BODY_PARAGRAPH = 'main p, article p, p'; // body fallback when there i
 const FURNITURE_TAGS = new Set(['A', 'ASIDE', 'FOOTER', 'NAV']);
 const FURNITURE_CLASS = /related|newsletter/i;
 
-// Safety bound on index links we parse before resolving — NOT a result cap. We
-// ingest every valid candidate the index exposes; this only guards against a
-// pathological page exposing thousands of anchors.
+// Safety bound on index links we parse before resolving — NOT the result cap
+// (see MAX_ARTICLES). It only guards against a pathological page exposing
+// thousands of anchors.
 const MAX_CANDIDATES = 100;
+// The knowledge base holds this many of the newest articles; older rows are pruned.
+export const MAX_ARTICLES = 50;
 // Short excerpt shown on the sidebar card / drawer (derived from body or og:description).
 const EXCERPT_CAP = 320;
 // Generous safety bound on a single article body. Real Claude posts are far
@@ -300,14 +301,6 @@ async function discoverArticles(): Promise<IndexCard[]> {
   if (bySlug.size === 0) throw new Error(`Article discovery failed: ${problems.join('; ')}`);
   if (problems.length > 0) console.error('[scraper] discovery degraded:', problems.join('; '));
   return Array.from(bySlug.values());
-}
-
-/** Every article in the sitemap, undated and untitled. Backfill only: it lists the full archive. */
-export async function listSitemapArticles(): Promise<IndexCard[]> {
-  const xml = await fetchText(SITEMAP);
-  return Array.from(xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g))
-    .map((m) => cardFromUrl(m[1]))
-    .filter((c): c is IndexCard => c !== null);
 }
 
 /** Look for a human-readable date inside the anchor or its nearest ancestor card. */
@@ -564,15 +557,19 @@ export async function getClaudeArticles(
 }
 
 /**
- * Summarize misses, upsert, then embed and digest. Returns the full KB
+ * Summarize misses, upsert, prune, then embed and digest. Returns the full KB
  * newest-first (just `articles` when no DB is configured) plus the embed backlog.
  *
- * Rows are never pruned: discovery is a sliding window over recent posts, so an
- * article missing from it has aged out, not been unpublished.
+ * `discovered` must be newest-first. Only its MAX_ARTICLES newest are ingested, and
+ * the table is pruned to the MAX_ARTICLES newest rows by publish date — so a stored
+ * article outside the discovery window survives until newer posts push it out.
  */
 export async function persistArticles(
-  articles: Article[]
+  discovered: Article[]
 ): Promise<{ articles: Article[]; embedBacklog: number }> {
+  // Cap before summarizing: anything past the cap would be pruned straight away
+  // and re-summarized on every run.
+  const articles = discovered.slice(0, MAX_ARTICLES);
   // Summarize misses only — the durable known-summaries map skips unchanged
   // content (0 API calls). Failures degrade to a body excerpt (hash === '')
   // so the next run retries them; articles are never dropped.
@@ -585,9 +582,10 @@ export async function persistArticles(
   }));
   // A failed page fetch yields an empty body: don't let it overwrite a good row.
   await db.upsertArticles(rows.filter((r) => r.body || !known.has(db.slugFromUrl(r.url))));
+  await db.pruneToLatest(MAX_ARTICLES);
 
-  // Embed and digest over the whole KB, not just this run's window, so an article
-  // that ages out before its turn in the embed backlog is still picked up.
+  // Embed and digest over the whole KB, not just this run's window, so a stored
+  // article outside the window still gets its turn in the embed backlog.
   // Unchanged rows are skipped by content hash.
   const stored = await db.getArticles();
   const all: Article[] = stored.length > 0 ? stored : rows;
@@ -610,9 +608,9 @@ async function scrapeAndPersist(): Promise<Article[]> {
     const cards = await discoverArticles();
 
     // Neither source is reliably newest-first once merged, so fetch every
-    // candidate's authoritative datePublished, then sort newest-first and keep ALL
-    // of them — no count cap, no date filter. Dateless real articles have a
-    // -Infinity sort key, so they sink to the bottom but are still included.
+    // candidate's authoritative datePublished, then sort newest-first;
+    // persistArticles keeps the MAX_ARTICLES newest. Dateless real articles have a
+    // -Infinity sort key, so they sink to the bottom and are the first to be cut.
     const fetched = await Promise.all(cards.map(fetchArticleBody));
     fetched.sort((a, b) => dateValue(b.pubDate) - dateValue(a.pubDate));
 

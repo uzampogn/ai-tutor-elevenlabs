@@ -104,6 +104,15 @@ describe('db.ts — queries', () => {
     expect(lastSql()).toContain('ON CONFLICT (slug) DO UPDATE');
   });
 
+  it('pruneToLatest deletes every row outside the newest N by publish date', async () => {
+    const db = await freshDb();
+    await db.pruneToLatest(50);
+    expect(lastSql().replace(/\s+/g, ' ')).toContain(
+      'DELETE FROM articles WHERE slug NOT IN ( SELECT slug FROM articles ORDER BY pub_date DESC NULLS LAST, slug LIMIT ?)'
+    );
+    expect(sqlMock.mock.calls.at(-1)![1]).toBe(50);
+  });
+
   it('serializes queries: concurrent callers never put two queries in flight at once', async () => {
     // Supavisor's transaction pooler (port 6543) wedges permanently when postgres.js
     // pipelines a query onto a busy connection, which happens whenever in-flight

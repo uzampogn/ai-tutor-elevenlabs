@@ -53,7 +53,7 @@ AI moves faster than most people can keep up with, and the primary sources are w
 
 | | |
 |---|---|
-| 🗞️ **Live knowledge base** | Pulls every recent Claude blog post from the RSS feed and index page, and keeps older ones — title, date, and excerpt — into a browsable sidebar, refreshed automatically. |
+| 🗞️ **Live knowledge base** | Pulls the 50 newest Claude blog posts from the RSS feed and index page — title, date, and excerpt — into a browsable sidebar, refreshed automatically. |
 | 💬 **Grounded answers** | Claude answers your question using those articles as context, streamed token-by-token, structured to scan. |
 | 💼 **Business Impact takeaway** | Every answer closes with a one-line "so what does this mean" callout. |
 | 🔗 **Source citations** | Articles referenced in an answer appear as chips linking to the posts. |

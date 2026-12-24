@@ -5,7 +5,7 @@ const { createMock } = vi.hoisted(() => ({ createMock: vi.fn() }));
 vi.mock('@anthropic-ai/sdk', () => ({ default: vi.fn(() => ({ messages: { create: createMock } })) }));
 
 const db = vi.hoisted(() => ({
-  getArticles: vi.fn(), getKnownSummaries: vi.fn(), upsertArticles: vi.fn(),
+  getArticles: vi.fn(), getKnownSummaries: vi.fn(), upsertArticles: vi.fn(), pruneToLatest: vi.fn(),
   readMeta: vi.fn(), writeMeta: vi.fn(),
   slugFromUrl: (u: string) => (u.match(/\/resources\/articles\/([^/?#]+)/)?.[1] ?? u),
 }));
@@ -52,6 +52,7 @@ beforeEach(() => {
   db.getArticles.mockReset().mockResolvedValue([]);
   db.getKnownSummaries.mockReset().mockResolvedValue(new Map());
   db.upsertArticles.mockReset().mockResolvedValue(undefined);
+  db.pruneToLatest.mockReset().mockResolvedValue(undefined);
   db.readMeta.mockReset().mockResolvedValue({ lastSuccessfulFetch: null, lastError: null });
   db.writeMeta.mockReset().mockResolvedValue(undefined);
   embedArticles.embedStaleArticles.mockReset().mockResolvedValue({ embedded: 0, backlog: 0 });
@@ -213,6 +214,31 @@ describe('ingest: discovery and retention', () => {
     const out = await getClaudeArticles({ force: true });
     expect(out.map((a) => a.url)).toContain(articleRow('aged-out').url);
     expect(getIngestionStatus().count).toBe(2);
+  });
+
+  it('caps the knowledge base at the 50 newest articles', async () => {
+    // 55 posts, one per day: post-01 is the oldest, post-55 the newest.
+    const slugs = Array.from({ length: 55 }, (_, i) => `post-${String(i + 1).padStart(2, '0')}`);
+    const dated = (day: number) => {
+      const ld = { '@type': 'BlogPosting', headline: 'P', datePublished: new Date(Date.UTC(2026, 9, day)).toISOString() };
+      return htmlResponse(`<html><head><script type="application/ld+json">${JSON.stringify(ld)}</script></head>
+        <body><main><p>Body ${day}.</p></main></body></html>`);
+    };
+    stubSite({
+      [INDEX]: htmlResponse('', false, 500),
+      [`${INDEX}/rss.xml`]: htmlResponse(rss(slugs)),
+      ...Object.fromEntries(slugs.map((s, i) => [`${INDEX}/${s}`, dated(i + 1)])),
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { getClaudeArticles } = await freshScraper();
+    const out = await getClaudeArticles({ force: true });
+    const kept = upserted().map((r) => r.url.split('/').pop());
+    expect(kept).toHaveLength(50);
+    expect(kept[0]).toBe('post-55');
+    expect(kept.at(-1)).toBe('post-06');
+    expect(createMock).toHaveBeenCalledTimes(50); // the 5 oldest are never summarized
+    expect(db.pruneToLatest).toHaveBeenCalledWith(50);
+    expect(out).toHaveLength(50);
   });
 
   it('does not overwrite a stored article when its page fails to load', async () => {
