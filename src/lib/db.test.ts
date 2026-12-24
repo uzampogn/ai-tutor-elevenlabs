@@ -41,8 +41,16 @@ describe('db.ts — no-op without DATABASE_URL', () => {
 });
 
 describe('db.ts — queries', () => {
+  it('does not touch the connection string at import (next build sees a placeholder)', async () => {
+    process.env.DATABASE_URL = '[SENSITIVE]';
+    const db = await freshDb();
+    expect(db.isDbConfigured()).toBe(true);
+    expect(postgresMock).not.toHaveBeenCalled();
+  });
+
   it('constructs the postgres client with prepare:false (transaction-pooler safe)', async () => {
-    await freshDb();
+    const db = await freshDb();
+    await db.getArticles();
     expect(postgresMock).toHaveBeenCalledWith(
       'postgres://test',
       expect.objectContaining({ prepare: false })

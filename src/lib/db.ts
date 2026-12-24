@@ -20,7 +20,13 @@ const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 // transaction-mode pooling hands each query a different backend, so prepared statements can't be
 // reused. `max: 1` keeps per-instance connections minimal; the client is module-scoped so warm
 // invocations reuse it.
-const raw = url ? postgres(url, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10 }) : null;
+// Created on first query, not at import: `next build` imports every route, and in CI
+// `vercel pull` supplies `[SENSITIVE]` in place of the real URL, which postgres() rejects.
+let client: postgres.Sql | null = null;
+function getClient(connectionString: string): postgres.Sql {
+  client ??= postgres(connectionString, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10 });
+  return client;
+}
 
 // The transaction pooler also cannot handle PIPELINED queries: when more queries are in
 // flight than pool connections, postgres.js pipelines the overflow onto a busy socket and
@@ -30,9 +36,9 @@ const raw = url ? postgres(url, { prepare: false, max: 1, idle_timeout: 20, conn
 // `sql` keeps the tagged-template call shape — null when unconfigured, so every export
 // no-ops (pure live-scrape fallback).
 let queue: Promise<unknown> = Promise.resolve();
-const sql = raw
+const sql = url
   ? (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
-      const run = queue.then(() => raw(strings, ...(values as never[])));
+      const run = queue.then(() => getClient(url)(strings, ...(values as never[])));
       queue = run.then(
         () => undefined,
         () => undefined
