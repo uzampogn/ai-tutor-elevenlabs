@@ -215,8 +215,9 @@ describe('resolveSources', () => {
   });
   const articles = [art('a'), art('b'), art('c')];
 
-  it('articleSlug extracts the /blog/ segment (client-safe copy of db.slugFromUrl)', () => {
+  it('articleSlug extracts the slug from old and new article URLs', () => {
     expect(articleSlug('https://claude.com/blog/post-a?x=1')).toBe('post-a');
+    expect(articleSlug('https://claude.com/resources/articles/post-a?x=1')).toBe('post-a');
   });
 
   it('maps slugs to articles preserving retrieval order', () => {

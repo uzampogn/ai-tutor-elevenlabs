@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import * as db from './db';
+import { slugFromUrl } from './slug';
 import type { Article, ArticleDigest } from './types';
 
 /**
@@ -43,11 +44,6 @@ function contentHash(title: string, body: string): string {
     h = ((h << 5) + h + input.charCodeAt(i)) | 0;
   }
   return (h >>> 0).toString(36);
-}
-
-function slugFromUrl(url: string): string {
-  const m = url.match(/\/blog\/([^/?#]+)/);
-  return m ? m[1] : url;
 }
 
 /** Pull the JSON object out of the reply, tolerating a ```json fence or stray prose. */

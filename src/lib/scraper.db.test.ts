@@ -5,9 +5,9 @@ const { createMock } = vi.hoisted(() => ({ createMock: vi.fn() }));
 vi.mock('@anthropic-ai/sdk', () => ({ default: vi.fn(() => ({ messages: { create: createMock } })) }));
 
 const db = vi.hoisted(() => ({
-  getArticles: vi.fn(), getKnownSummaries: vi.fn(), upsertArticles: vi.fn(),
-  deleteMissing: vi.fn(), readMeta: vi.fn(), writeMeta: vi.fn(),
-  slugFromUrl: (u: string) => (u.match(/\/blog\/([^/?#]+)/)?.[1] ?? u),
+  getArticles: vi.fn(), getKnownSummaries: vi.fn(), upsertArticles: vi.fn(), pruneToLatest: vi.fn(),
+  readMeta: vi.fn(), writeMeta: vi.fn(),
+  slugFromUrl: (u: string) => (u.match(/\/resources\/articles\/([^/?#]+)/)?.[1] ?? u),
 }));
 vi.mock('@/lib/db', () => db);
 
@@ -19,7 +19,7 @@ vi.mock('@/lib/digest', () => digestMod);
 
 const ORIGIN = 'https://claude.com';
 const articleRow = (slug: string) => ({
-  title: `T ${slug}`, url: `${ORIGIN}/blog/${slug}`, pubDate: '2026-06-10T09:00:00.000Z',
+  title: `T ${slug}`, url: `${ORIGIN}/resources/articles/${slug}`, pubDate: '2026-06-10T09:00:00.000Z',
   description: 'd', body: 'b', summary: 's', heroImage: '',
 });
 
@@ -28,7 +28,7 @@ function htmlResponse(body: string, ok = true, status = 200): Response {
 }
 function indexHtml() {
   return `<!doctype html><html><body><main>
-    <article><a href="/blog/post-a">Post A</a><time datetime="2026-06-10T09:00:00.000Z">x</time></article>
+    <article><a href="/resources/articles/post-a">Post A</a><time datetime="2026-06-10T09:00:00.000Z">x</time></article>
   </main></body></html>`;
 }
 function articleHtml() {
@@ -40,7 +40,7 @@ function articleHtml() {
 function makeFetchMock() {
   return vi.fn((input: string | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(indexHtml()));
+    if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(indexHtml()));
     return Promise.resolve(htmlResponse(articleHtml()));
   });
 }
@@ -52,7 +52,7 @@ beforeEach(() => {
   db.getArticles.mockReset().mockResolvedValue([]);
   db.getKnownSummaries.mockReset().mockResolvedValue(new Map());
   db.upsertArticles.mockReset().mockResolvedValue(undefined);
-  db.deleteMissing.mockReset().mockResolvedValue(undefined);
+  db.pruneToLatest.mockReset().mockResolvedValue(undefined);
   db.readMeta.mockReset().mockResolvedValue({ lastSuccessfulFetch: null, lastError: null });
   db.writeMeta.mockReset().mockResolvedValue(undefined);
   embedArticles.embedStaleArticles.mockReset().mockResolvedValue({ embedded: 0, backlog: 0 });
@@ -100,7 +100,7 @@ describe('getClaudeArticles — DB-first', () => {
     vi.stubGlobal('fetch', fetchMock);
     const { getClaudeArticles } = await freshScraper();
     await Promise.all([getClaudeArticles(), getClaudeArticles()]);
-    const indexCalls = fetchMock.mock.calls.filter(([u]) => String(u) === `${ORIGIN}/blog`);
+    const indexCalls = fetchMock.mock.calls.filter(([u]) => String(u) === `${ORIGIN}/resources/articles`);
     expect(indexCalls).toHaveLength(1);
   });
 
@@ -122,7 +122,7 @@ describe('getClaudeArticles — DB-first', () => {
     await scraper.getClaudeArticles({ force: true });
     expect(embedArticles.embedStaleArticles).toHaveBeenCalledTimes(1);
     const arg = embedArticles.embedStaleArticles.mock.calls[0][0];
-    expect(arg[0]).toMatchObject({ url: 'https://claude.com/blog/post-a' });
+    expect(arg[0]).toMatchObject({ url: 'https://claude.com/resources/articles/post-a' });
   });
 
   it('a successful scrape hands the upserted rows to digestStaleArticles', async () => {
@@ -149,5 +149,121 @@ describe('getClaudeArticles — DB-first', () => {
     expect(s.count).toBe(1);
     expect(s.lastSuccessfulFetch).toBe(new Date(ts).toISOString());
     expect(s.lastError).toBeNull();
+  });
+});
+
+describe('ingest: discovery and retention', () => {
+  const INDEX = `${ORIGIN}/resources/articles`;
+  const rss = (slugs: string[]) =>
+    `<?xml version="1.0"?><rss version="2.0"><channel><title>Claude</title>${slugs
+      .map((s) => `<item><title>Feed &amp; ${s}</title><link>${INDEX}/${s}</link>
+        <pubDate>Mon, 21 Dec 2026 19:34:45 GMT</pubDate></item>`)
+      .join('')}</channel></rss>`;
+  /** Route by exact URL; anything unlisted is an article page. */
+  function stubSite(pages: Record<string, Response>) {
+    vi.stubGlobal('fetch', vi.fn((u: string | URL) =>
+      Promise.resolve(pages[String(u)] ?? htmlResponse(articleHtml()))));
+  }
+  const upserted = () => db.upsertArticles.mock.calls[0][0] as { url: string; title: string; body: string }[];
+
+  it('records an error and keeps the clock when the site yields no articles', async () => {
+    // Regression: the Oct 2026 /blog move produced 200s with zero matching links.
+    const last = Date.now() - 3_600_000;
+    db.getArticles.mockResolvedValue([articleRow('old')]);
+    db.readMeta.mockResolvedValue({ lastSuccessfulFetch: last, lastError: null });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubSite({
+      [INDEX]: htmlResponse('<main><a href="/moved-again/x">X</a></main>'),
+      [`${INDEX}/rss.xml`]: htmlResponse('<html></html>'),
+    });
+    const { getClaudeArticles, getIngestionStatus } = await freshScraper();
+    const out = await getClaudeArticles({ force: true });
+    expect(out.map((a) => a.url)).toEqual([articleRow('old').url]);
+    expect(db.writeMeta).toHaveBeenCalledTimes(1);
+    expect(db.writeMeta).toHaveBeenCalledWith({ lastError: expect.stringContaining('no articles') });
+    expect(getIngestionStatus().lastSuccessfulFetch).toBe(new Date(last).toISOString());
+  });
+
+  it('ingests the union of feed and index, once per article', async () => {
+    stubSite({
+      [INDEX]: htmlResponse(indexHtml()),
+      [`${INDEX}/rss.xml`]: htmlResponse(rss(['post-a', 'feed-only'])),
+    });
+    const { getClaudeArticles } = await freshScraper();
+    await getClaudeArticles({ force: true });
+    expect(upserted().map((r) => r.url).sort()).toEqual([`${INDEX}/feed-only`, `${INDEX}/post-a`]);
+    expect(upserted().find((r) => r.url.endsWith('feed-only'))?.title).toBe('Feed & feed-only');
+  });
+
+  it('still ingests from the feed when the index page is down', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubSite({
+      [INDEX]: htmlResponse('', false, 500),
+      [`${INDEX}/rss.xml`]: htmlResponse(rss(['feed-only'])),
+    });
+    const { getClaudeArticles, getIngestionStatus } = await freshScraper();
+    await getClaudeArticles({ force: true });
+    expect(upserted()).toHaveLength(1);
+    expect(getIngestionStatus().lastError).toBeNull();
+  });
+
+  it('serves stored articles that this run did not discover', async () => {
+    db.getArticles.mockResolvedValue([articleRow('post-a'), articleRow('aged-out')]);
+    vi.stubGlobal('fetch', makeFetchMock());
+    const { getClaudeArticles, getIngestionStatus } = await freshScraper();
+    const out = await getClaudeArticles({ force: true });
+    expect(out.map((a) => a.url)).toContain(articleRow('aged-out').url);
+    expect(getIngestionStatus().count).toBe(2);
+  });
+
+  it('caps the knowledge base at the 50 newest articles', async () => {
+    // 55 posts, one per day: post-01 is the oldest, post-55 the newest.
+    const slugs = Array.from({ length: 55 }, (_, i) => `post-${String(i + 1).padStart(2, '0')}`);
+    const dated = (day: number) => {
+      const ld = { '@type': 'BlogPosting', headline: 'P', datePublished: new Date(Date.UTC(2026, 9, day)).toISOString() };
+      return htmlResponse(`<html><head><script type="application/ld+json">${JSON.stringify(ld)}</script></head>
+        <body><main><p>Body ${day}.</p></main></body></html>`);
+    };
+    stubSite({
+      [INDEX]: htmlResponse('', false, 500),
+      [`${INDEX}/rss.xml`]: htmlResponse(rss(slugs)),
+      ...Object.fromEntries(slugs.map((s, i) => [`${INDEX}/${s}`, dated(i + 1)])),
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { getClaudeArticles } = await freshScraper();
+    const out = await getClaudeArticles({ force: true });
+    const kept = upserted().map((r) => r.url.split('/').pop());
+    expect(kept).toHaveLength(50);
+    expect(kept[0]).toBe('post-55');
+    expect(kept.at(-1)).toBe('post-06');
+    expect(createMock).toHaveBeenCalledTimes(50); // the 5 oldest are never summarized
+    expect(db.pruneToLatest).toHaveBeenCalledWith(50);
+    expect(out).toHaveLength(50);
+  });
+
+  it('does not overwrite a stored article when its page fails to load', async () => {
+    db.getKnownSummaries.mockResolvedValue(new Map([['post-a', { hash: 'h', summary: 's' }]]));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    stubSite({
+      [INDEX]: htmlResponse(indexHtml()),
+      [`${INDEX}/rss.xml`]: htmlResponse(rss(['feed-only'])),
+      [`${INDEX}/post-a`]: htmlResponse('', false, 503),
+    });
+    const { getClaudeArticles } = await freshScraper();
+    await getClaudeArticles({ force: true });
+    expect(upserted().map((r) => r.url)).toEqual([`${INDEX}/feed-only`]);
+  });
+
+  it('takes card titles from the heading and keeps page furniture out of the body', async () => {
+    stubSite({
+      [INDEX]: htmlResponse(`<main><a href="/resources/articles/post-a"><span>Article Dec 21, 2026</span>
+        <h3>Real Title</h3><p>Blurb</p></a></main>`),
+      [`${INDEX}/post-a`]: htmlResponse(`<body><nav><p>Crumbs</p></nav><main><article><p>Real text.</p>
+        <section class="RelatedPosts-module__root"><p>Explore more</p><a href="/x"><p>Newest post</p></a></section>
+        </article><section><div class="NewsletterDeveloper__card"><p>Subscribe</p></div></section></main></body>`),
+    });
+    const { getClaudeArticles } = await freshScraper();
+    await getClaudeArticles({ force: true });
+    expect(upserted()[0]).toMatchObject({ title: 'Real Title', body: 'Real text.' });
   });
 });

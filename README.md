@@ -2,7 +2,7 @@
 
 **Understand the latest in AI — explained clearly, and read aloud.**
 
-AI News Tutor is a conversational agent that turns the [Claude blog](https://claude.com/blog)'s latest posts into clear, on-demand explanations. Ask by voice or text. You can steer any answer to the level you want — high-level business impact or under-the-hood technical detail. Answers are streamed in and **read back aloud while the words highlight and the page follows along**, synced with ElevenLabs timestamps. Answer quality is gated by a [replayable eval harness](#evals--observability) with a committed baseline.
+AI News Tutor is a conversational agent that turns the [Claude blog](https://claude.com/resources/articles)'s latest posts into clear, on-demand explanations. Ask by voice or text. You can steer any answer to the level you want — high-level business impact or under-the-hood technical detail. Answers are streamed in and **read back aloud while the words highlight and the page follows along**, synced with ElevenLabs timestamps. Answer quality is gated by a [replayable eval harness](#evals--observability) with a committed baseline.
 
 **▶ Try it live: [ai-tutor-elevenlabs.vercel.app](https://ai-tutor-elevenlabs.vercel.app)**
 
@@ -53,7 +53,7 @@ AI moves faster than most people can keep up with, and the primary sources are w
 
 | | |
 |---|---|
-| 🗞️ **Live knowledge base** | Pulls every recent Claude blog post the index surfaces — title, date, and excerpt — into a browsable sidebar, refreshed automatically. |
+| 🗞️ **Live knowledge base** | Pulls the 50 newest Claude blog posts from the RSS feed and index page — title, date, and excerpt — into a browsable sidebar, refreshed automatically. |
 | 💬 **Grounded answers** | Claude answers your question using those articles as context, streamed token-by-token, structured to scan. |
 | 💼 **Business Impact takeaway** | Every answer closes with a one-line "so what does this mean" callout. |
 | 🔗 **Source citations** | Articles referenced in an answer appear as chips linking to the posts. |

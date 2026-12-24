@@ -34,7 +34,6 @@ describe('db.ts — no-op without DATABASE_URL', () => {
     expect(await db.getArticles()).toEqual([]);
     expect(await db.getKnownSummaries()).toEqual(new Map());
     await expect(db.upsertArticles([])).resolves.toBeUndefined();
-    await expect(db.deleteMissing(['x'])).resolves.toBeUndefined();
     expect(await db.readMeta()).toEqual({ lastSuccessfulFetch: null, lastError: null, embedBacklog: 0 });
     expect(postgresMock).not.toHaveBeenCalled();
     if (ORIGINAL_URL !== undefined) process.env.DATABASE_URL = ORIGINAL_URL;
@@ -42,17 +41,26 @@ describe('db.ts — no-op without DATABASE_URL', () => {
 });
 
 describe('db.ts — queries', () => {
+  it('does not touch the connection string at import (next build sees a placeholder)', async () => {
+    process.env.DATABASE_URL = '[SENSITIVE]';
+    const db = await freshDb();
+    expect(db.isDbConfigured()).toBe(true);
+    expect(postgresMock).not.toHaveBeenCalled();
+  });
+
   it('constructs the postgres client with prepare:false (transaction-pooler safe)', async () => {
-    await freshDb();
+    const db = await freshDb();
+    await db.getArticles();
     expect(postgresMock).toHaveBeenCalledWith(
       'postgres://test',
       expect.objectContaining({ prepare: false })
     );
   });
 
-  it('slugFromUrl extracts the /blog/<slug> segment', async () => {
+  it('slugFromUrl resolves the old and new URL of an article to the same slug', async () => {
     const db = await freshDb();
     expect(db.slugFromUrl('https://claude.com/blog/claude-opus-4-8?x=1')).toBe('claude-opus-4-8');
+    expect(db.slugFromUrl('https://claude.com/resources/articles/claude-opus-4-8?x=1')).toBe('claude-opus-4-8');
   });
 
   it('getArticles maps rows to the Article shape, ISO pubDate', async () => {
@@ -96,11 +104,13 @@ describe('db.ts — queries', () => {
     expect(lastSql()).toContain('ON CONFLICT (slug) DO UPDATE');
   });
 
-  it('deleteMissing no-ops on an empty keep list (never wipes)', async () => {
+  it('pruneToLatest deletes every row outside the newest N by publish date', async () => {
     const db = await freshDb();
-    sqlMock.mockClear();
-    await db.deleteMissing([]);
-    expect(sqlMock).not.toHaveBeenCalled();
+    await db.pruneToLatest(50);
+    expect(lastSql().replace(/\s+/g, ' ')).toContain(
+      'DELETE FROM articles WHERE slug NOT IN ( SELECT slug FROM articles ORDER BY pub_date DESC NULLS LAST, slug LIMIT ?)'
+    );
+    expect(sqlMock.mock.calls.at(-1)![1]).toBe(50);
   });
 
   it('serializes queries: concurrent callers never put two queries in flight at once', async () => {

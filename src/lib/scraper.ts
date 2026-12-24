@@ -1,4 +1,5 @@
 import { parse, type HTMLElement } from 'node-html-parser';
+import { XMLParser } from 'fast-xml-parser';
 import { summarizeAll } from './summarize';
 import { unstable_cache } from 'next/cache';
 import * as db from './db';
@@ -21,22 +22,32 @@ export interface Article {
 const CONTEXT_CHAR_CEILING = 20_000;
 const CONTEXT_SEPARATOR = '\n\n---\n\n';
 
-const CLAUDE_BLOG = 'https://claude.com/blog';
 const CLAUDE_ORIGIN = 'https://claude.com';
+const ARTICLES_PATH = '/resources/articles'; // was /blog until Oct 2026
+const ARTICLES_INDEX = `${CLAUDE_ORIGIN}${ARTICLES_PATH}`;
+const ARTICLES_RSS = `${ARTICLES_INDEX}/rss.xml`;
 
 // --- DOM selectors (centralized so they're easy to update if claude.com drifts) ---
-const SEL_ARTICLE_LINK = 'a[href^="/blog/"]'; // index article cards
+const SEL_ARTICLE_LINK = `a[href^="${ARTICLES_PATH}/"]`; // index article cards
 const SEL_JSON_LD = 'script[type="application/ld+json"]'; // per-article structured data
 const SEL_OG_DESCRIPTION = 'meta[property="og:description"]';
 const SEL_OG_IMAGE = 'meta[property="og:image"]';
 const SEL_META_DESCRIPTION = 'meta[name="description"]';
 const SEL_ARTICLE_PUBLISHED = 'meta[property="article:published_time"]';
-const SEL_BODY_PARAGRAPH = 'main p, article p, p'; // body / fallback excerpt source
+const SEL_ARTICLE_PARAGRAPH = 'article p'; // preferred body source
+const SEL_BODY_PARAGRAPH = 'main p, article p, p'; // body fallback when there is no <article>
+// Page furniture that also contains <p>. The related-posts cards change with every
+// new post, so letting them into `body` would change every article's content hash
+// and re-summarize, re-digest and re-embed the whole KB each time.
+const FURNITURE_TAGS = new Set(['A', 'ASIDE', 'FOOTER', 'NAV']);
+const FURNITURE_CLASS = /related|newsletter/i;
 
-// Safety bound on index links we parse before resolving — NOT a result cap. We
-// ingest every valid candidate the index exposes; this only guards against a
-// pathological page exposing thousands of anchors.
+// Safety bound on index links we parse before resolving — NOT the result cap
+// (see MAX_ARTICLES). It only guards against a pathological page exposing
+// thousands of anchors.
 const MAX_CANDIDATES = 100;
+// The knowledge base holds this many of the newest articles; older rows are pruned.
+export const MAX_ARTICLES = 50;
 // Short excerpt shown on the sidebar card / drawer (derived from body or og:description).
 const EXCERPT_CAP = 320;
 // Generous safety bound on a single article body. Real Claude posts are far
@@ -46,7 +57,8 @@ const BODY_CAP = 60_000;
 const FETCH_HEADERS = { 'User-Agent': 'AI-Tutor-Bot/1.0' } as const;
 
 // First path segment values that are listing/taxonomy pages, never real posts.
-const RESERVED_BLOG_SEGMENTS = new Set([
+const RESERVED_SEGMENTS = new Set([
+  'rss.xml',
   'category',
   'categories',
   'tag',
@@ -133,13 +145,13 @@ function isUsableTitle(title: string): boolean {
   return t.length > 0 && !GENERIC_LINK_TEXT.has(t);
 }
 
-/** Extract the `/blog/<slug>` slug from an href, or null if it's not a real article link. */
+/** Extract the slug from an article path, or null if it's not a real article link. */
 function slugFromHref(href: string): string | null {
-  const match = href.match(/^\/blog\/([^/?#]+)/);
+  const match = href.match(/^\/resources\/articles\/([^/?#]+)/);
   if (!match) return null;
   const slug = match[1];
-  // Reject listing/taxonomy paths (/blog/category/*, /blog/tag/*, ...).
-  if (RESERVED_BLOG_SEGMENTS.has(slug.toLowerCase())) return null;
+  // Reject listing/taxonomy paths (category/*, tag/*, ...) and the feed itself.
+  if (RESERVED_SEGMENTS.has(slug.toLowerCase())) return null;
   return slug;
 }
 
@@ -156,7 +168,7 @@ function dateValue(value: string): number {
   return Number.isNaN(t) ? -Infinity : t;
 }
 
-interface IndexCard {
+export interface IndexCard {
   title: string;
   url: string;
   slug: string;
@@ -192,7 +204,8 @@ function parseIndex(html: string): IndexCard[] {
     // Skip new slugs once we hit the safety bound, but keep upgrading known ones.
     if (!drafts.has(slug) && drafts.size >= MAX_CANDIDATES) continue;
 
-    const title = stripHtml(a.text ?? '');
+    // Cards wrap type, date, heading and blurb in one anchor; prefer the heading.
+    const title = stripHtml(a.querySelector('h1, h2, h3, h4')?.text ?? a.text ?? '');
     const provisionalDate = findCardDate(a);
     const existing = drafts.get(slug);
 
@@ -231,9 +244,68 @@ function parseIndex(html: string): IndexCard[] {
   return cards;
 }
 
+/** Parse the RSS feed into cards. It reaches further back than the index page. */
+function parseFeed(xml: string): IndexCard[] {
+  const doc = new XMLParser({
+    isArray: (name) => name === 'item',
+    parseTagValue: false,
+  }).parse(xml);
+  const items: Record<string, unknown>[] = doc?.rss?.channel?.item ?? [];
+  const cards: IndexCard[] = [];
+  for (const item of items) {
+    const card = cardFromUrl(String(item.link ?? ''));
+    const title = stripHtml(String(item.title ?? ''));
+    if (!card || !isUsableTitle(title)) continue;
+    cards.push({ ...card, title, pubDate: String(item.pubDate ?? '') });
+  }
+  return cards;
+}
+
+/** Card for an absolute article URL, or null when it isn't an (English) article. */
+function cardFromUrl(raw: string): IndexCard | null {
+  if (!raw.startsWith(`${ARTICLES_INDEX}/`)) return null;
+  const slug = slugFromHref(new URL(raw).pathname);
+  return slug ? { title: '', url: `${ARTICLES_INDEX}/${slug}`, slug, pubDate: '' } : null;
+}
+
+async function fetchText(url: string): Promise<string> {
+  const res = await fetch(url, { headers: FETCH_HEADERS, next: { revalidate: 3600 } });
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+  return res.text();
+}
+
+/**
+ * Union of the RSS feed and the index page. Either may fail alone, but finding no
+ * article at all is an error: it means the site changed under us, and recording it
+ * as a success is what hid the Oct 2026 /blog move for eleven weeks.
+ */
+async function discoverArticles(): Promise<IndexCard[]> {
+  const sources = [
+    { url: ARTICLES_RSS, parse: parseFeed },
+    { url: ARTICLES_INDEX, parse: parseIndex },
+  ];
+  const found = await Promise.allSettled(
+    sources.map(async (s) => s.parse(await fetchText(s.url)))
+  );
+  const bySlug = new Map<string, IndexCard>();
+  const problems: string[] = [];
+  found.forEach((result, i) => {
+    if (result.status === 'rejected') {
+      problems.push(result.reason instanceof Error ? result.reason.message : String(result.reason));
+    } else if (result.value.length === 0) {
+      problems.push(`no articles at ${sources[i].url}`);
+    } else {
+      for (const card of result.value) if (!bySlug.has(card.slug)) bySlug.set(card.slug, card);
+    }
+  });
+  if (bySlug.size === 0) throw new Error(`Article discovery failed: ${problems.join('; ')}`);
+  if (problems.length > 0) console.error('[scraper] discovery degraded:', problems.join('; '));
+  return Array.from(bySlug.values());
+}
+
 /** Look for a human-readable date inside the anchor or its nearest ancestor card. */
 function findCardDate(anchor: HTMLElement): string {
-  const dateRe = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}\b/;
+  const dateRe = /\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+\d{4}(?!\d)/;
 
   // <time datetime> is the most reliable signal if present.
   const time = anchor.querySelector('time');
@@ -311,15 +383,35 @@ function excerptFrom(text: string, cap: number): string {
 }
 
 interface BodyData {
+  headline: string;
   body: string;
   description: string;
   pubDate: string;
   heroImage: string;
 }
 
+/** True when a node sits inside related posts, newsletter, nav, a link card, etc. */
+function isFurniture(node: HTMLElement): boolean {
+  for (let n: HTMLElement | null = node.parentNode; n; n = n.parentNode) {
+    if (FURNITURE_TAGS.has(n.tagName)) return true;
+    if (FURNITURE_CLASS.test(n.getAttribute?.('class') ?? '')) return true;
+  }
+  return false;
+}
+
+function paragraphText(root: HTMLElement, selector: string): string {
+  return root
+    .querySelectorAll(selector)
+    .filter((p) => !isFurniture(p))
+    .map((p) => stripHtml(p.text ?? ''))
+    .filter((text) => text.length >= 2)
+    .join('\n\n');
+}
+
 /** Stage 2: extract full body + short description + ISO pubDate from a fetched article page. */
 function parseArticleBody(html: string): BodyData {
   const root = parse(html);
+  let headline = '';
   let description = '';
   let pubDate = '';
   let articleBody = '';
@@ -342,6 +434,9 @@ function parseArticleBody(html: string): BodyData {
     if (!pubDate && typeof articleObj.datePublished === 'string') {
       pubDate = articleObj.datePublished;
     }
+    if (!headline && typeof articleObj.headline === 'string') {
+      headline = stripHtml(articleObj.headline);
+    }
     if (!articleBody && typeof articleObj.articleBody === 'string') {
       articleBody = articleObj.articleBody;
     }
@@ -356,12 +451,8 @@ function parseArticleBody(html: string): BodyData {
   if (articleBody) {
     body = stripHtml(articleBody);
   } else {
-    const paragraphs: string[] = [];
-    for (const p of root.querySelectorAll(SEL_BODY_PARAGRAPH)) {
-      const text = stripHtml(p.text ?? '');
-      if (text.length >= 2) paragraphs.push(text);
-    }
-    body = paragraphs.join('\n\n');
+    body =
+      paragraphText(root, SEL_ARTICLE_PARAGRAPH) || paragraphText(root, SEL_BODY_PARAGRAPH);
   }
   body = body.slice(0, BODY_CAP);
 
@@ -395,6 +486,7 @@ function parseArticleBody(html: string): BodyData {
   }
 
   return {
+    headline,
     body,
     description: excerptFrom(stripHtml(description), EXCERPT_CAP),
     pubDate,
@@ -402,17 +494,11 @@ function parseArticleBody(html: string): BodyData {
   };
 }
 
-async function fetchArticleBody(card: IndexCard): Promise<Article> {
+export async function fetchArticleBody(card: IndexCard): Promise<Article> {
   try {
-    const res = await fetch(card.url, {
-      headers: FETCH_HEADERS,
-      next: { revalidate: 3600 },
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const html = await res.text();
-    const parsed = parseArticleBody(html);
+    const parsed = parseArticleBody(await fetchText(card.url));
     return {
-      title: card.title,
+      title: card.title || parsed.headline,
       url: card.url,
       pubDate: toIsoDate(parsed.pubDate || card.pubDate),
       description: parsed.description,
@@ -470,57 +556,72 @@ export async function getClaudeArticles(
   return inflight;
 }
 
-/** Scrape + summarize misses + persist. On failure, serve last-good DB rows. */
+/**
+ * Summarize misses, upsert, prune, then embed and digest. Returns the full KB
+ * newest-first (just `articles` when no DB is configured) plus the embed backlog.
+ *
+ * `discovered` must be newest-first. Only its MAX_ARTICLES newest are ingested, and
+ * the table is pruned to the MAX_ARTICLES newest rows by publish date — so a stored
+ * article outside the discovery window survives until newer posts push it out.
+ */
+export async function persistArticles(
+  discovered: Article[]
+): Promise<{ articles: Article[]; embedBacklog: number }> {
+  // Cap before summarizing: anything past the cap would be pruned straight away
+  // and re-summarized on every run.
+  const articles = discovered.slice(0, MAX_ARTICLES);
+  // Summarize misses only — the durable known-summaries map skips unchanged
+  // content (0 API calls). Failures degrade to a body excerpt (hash === '')
+  // so the next run retries them; articles are never dropped.
+  const known = await db.getKnownSummaries();
+  const results = await summarizeAll(articles, known);
+  const rows = articles.map((a, i) => ({
+    ...a,
+    summary: results[i].summary,
+    hash: results[i].hash,
+  }));
+  // A failed page fetch yields an empty body: don't let it overwrite a good row.
+  await db.upsertArticles(rows.filter((r) => r.body || !known.has(db.slugFromUrl(r.url))));
+  await db.pruneToLatest(MAX_ARTICLES);
+
+  // Embed and digest over the whole KB, not just this run's window, so a stored
+  // article outside the window still gets its turn in the embed backlog.
+  // Unchanged rows are skipped by content hash.
+  const stored = await db.getArticles();
+  const all: Article[] = stored.length > 0 ? stored : rows;
+  // Embed new/changed articles for RAG retrieval. Internally guarded: no-ops
+  // without VOYAGE_API_KEY and swallows all errors — never blocks ingest.
+  const embedRun = await embedStaleArticles(all);
+  // Digest new/changed articles for the drawer score card. Internally
+  // guarded: no-ops without ANTHROPIC_API_KEY and never throws — a digest
+  // failure must not block ingest (failures retry next run via digest_hash).
+  const digestRun = await digestStaleArticles(all);
+  if (digestRun.digested || digestRun.failed) {
+    console.log(`[scraper] digests: ${digestRun.digested} written, ${digestRun.failed} failed`);
+  }
+  return { articles: all, embedBacklog: embedRun.backlog };
+}
+
+/** Discover + fetch + persist. On failure, serve last-good DB rows. */
 async function scrapeAndPersist(): Promise<Article[]> {
   try {
-    const res = await fetch(CLAUDE_BLOG, {
-      headers: FETCH_HEADERS,
-      next: { revalidate: 3600 },
-    });
-    if (!res.ok) throw new Error(`Blog index fetch failed: HTTP ${res.status}`);
-    const html = await res.text();
-    const cards = parseIndex(html);
+    const cards = await discoverArticles();
 
-    // The index isn't reliably newest-first (featured grid + chronological list), so
-    // fetch every candidate's authoritative datePublished, then sort newest-first and
-    // keep ALL of them — no count cap, no date filter. Dateless real articles have a
-    // -Infinity sort key, so they sink to the bottom but are still included.
+    // Neither source is reliably newest-first once merged, so fetch every
+    // candidate's authoritative datePublished, then sort newest-first;
+    // persistArticles keeps the MAX_ARTICLES newest. Dateless real articles have a
+    // -Infinity sort key, so they sink to the bottom and are the first to be cut.
     const fetched = await Promise.all(cards.map(fetchArticleBody));
-    const articles = fetched.sort(
-      (a, b) => dateValue(b.pubDate) - dateValue(a.pubDate)
-    );
+    fetched.sort((a, b) => dateValue(b.pubDate) - dateValue(a.pubDate));
 
-    // Summarize misses only — the durable known-summaries map skips unchanged
-    // content (0 API calls). Failures degrade to a body excerpt (hash === '')
-    // so the next run retries them; articles are never dropped.
-    const known = await db.getKnownSummaries();
-    const results = await summarizeAll(articles, known);
-    articles.forEach((a, i) => {
-      a.summary = results[i].summary;
-    });
-
-    const rows = articles.map((a, i) => ({ ...a, hash: results[i].hash }));
-    await db.upsertArticles(rows);
-    // Embed new/changed articles for RAG retrieval. Internally guarded: no-ops
-    // without VOYAGE_API_KEY and swallows all errors — never blocks ingest.
-    const embedRun = await embedStaleArticles(rows);
-    // Digest new/changed articles for the drawer score card. Internally
-    // guarded: no-ops without ANTHROPIC_API_KEY and never throws — a digest
-    // failure must not block ingest (failures retry next run via digest_hash).
-    const digestRun = await digestStaleArticles(rows);
-    if (digestRun.digested || digestRun.failed) {
-      console.log(`[scraper] digests: ${digestRun.digested} written, ${digestRun.failed} failed`);
-    }
-    // Guard: only prune when the scrape returned articles, so a garbage/empty
-    // scrape can never wipe the table.
-    if (rows.length > 0) await db.deleteMissing(rows.map((r) => db.slugFromUrl(r.url)));
+    const { articles, embedBacklog } = await persistArticles(fetched);
     const now = Date.now();
-    await db.writeMeta({ lastSuccessfulFetch: now, lastError: null, embedBacklog: embedRun.backlog });
+    await db.writeMeta({ lastSuccessfulFetch: now, lastError: null, embedBacklog });
 
     snapCount = articles.length;
     snapLastSuccess = now;
     snapError = null;
-    snapEmbedBacklog = embedRun.backlog;
+    snapEmbedBacklog = embedBacklog;
     readCache = articles;
     readCacheTime = now;
     return articles;

@@ -20,7 +20,7 @@ vi.mock('@/lib/digest', () => ({
  *
  * `global.fetch` is stubbed with hand-authored HTML fixtures that match the
  * selectors/strategies the scraper actually uses:
- *   - the index page exposes >=10 `<a href="/blog/...">` cards
+ *   - the index page exposes >=10 `<a href="/resources/articles/...">` cards
  *   - each article page carries a JSON-LD `Article` block (datePublished + description)
  *
  * The scraper caches in-process, so each test re-imports the module via
@@ -61,7 +61,7 @@ function indexHtml(): string {
     .map(
       ({ slug, i }) => `
       <article class="card">
-        <a href="/blog/${slug}">Article Title ${i + 1}: ${slug}</a>
+        <a href="/resources/articles/${slug}">Article Title ${i + 1}: ${slug}</a>
         <time datetime="${isoFor(i)}">provisional</time>
       </article>`
     )
@@ -102,10 +102,10 @@ function htmlResponse(body: string, ok = true, status = 200): Response {
 function makeFetchMock() {
   return vi.fn((input: string | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url === `${ORIGIN}/blog`) {
+    if (url === `${ORIGIN}/resources/articles`) {
       return Promise.resolve(htmlResponse(indexHtml()));
     }
-    const m = url.match(/\/blog\/([^/?#]+)/);
+    const m = url.match(/\/resources\/articles\/([^/?#]+)/);
     if (m) {
       const slug = m[1];
       const i = SLUGS.indexOf(slug);
@@ -141,7 +141,7 @@ describe('getClaudeArticles — parsing', () => {
     // Every valid candidate is returned — not capped at 10.
     expect(articles).toHaveLength(SLUGS.length);
 
-    const slugs = articles.map((a) => a.url.replace(`${ORIGIN}/blog/`, ''));
+    const slugs = articles.map((a) => a.url.replace(`${ORIGIN}/resources/articles/`, ''));
     // The oldest candidate must be PRESENT (previously dropped), and the newest present...
     expect(slugs).toContain('oldest-eleventh-article');
     expect(slugs).toContain(SLUGS[0]);
@@ -155,13 +155,13 @@ describe('getClaudeArticles — parsing', () => {
     const idx = `<!doctype html><html><body><main>${slugs
       .map(
         (s, i) =>
-          `<a href="/blog/${s}">Post ${i}</a><time datetime="${isoFor(i)}"></time>`
+          `<a href="/resources/articles/${s}">Post ${i}</a><time datetime="${isoFor(i)}"></time>`
       )
       .join('\n')}</main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
-      const m = url.match(/\/blog\/([^/?#]+)/);
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
+      const m = url.match(/\/resources\/articles\/([^/?#]+)/);
       const slug = m ? m[1] : 'x';
       return Promise.resolve(htmlResponse(articleHtml(slug, slugs.indexOf(slug))));
     });
@@ -173,10 +173,10 @@ describe('getClaudeArticles — parsing', () => {
   it('keeps a dateless article, sorted last, with pubDate === ""', async () => {
     const idx = `<!doctype html><html><body><main>
       <section class="grid">
-        <article><a href="/blog/dated-post">Dated Post</a><time datetime="${isoFor(0)}"></time></article>
+        <article><a href="/resources/articles/dated-post">Dated Post</a><time datetime="${isoFor(0)}"></time></article>
       </section>
       <section class="list">
-        <div><div><a href="/blog/dateless-post">Dateless Post</a></div></div>
+        <div><div><a href="/resources/articles/dateless-post">Dateless Post</a></div></div>
       </section>
     </main></body></html>`;
     const datelessLd = {
@@ -186,7 +186,7 @@ describe('getClaudeArticles — parsing', () => {
     };
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
       if (url.includes('dateless-post')) {
         return Promise.resolve(
           htmlResponse(
@@ -209,12 +209,12 @@ describe('getClaudeArticles — parsing', () => {
     expect(articles[articles.length - 1].url).toContain('dateless-post'); // sorts last
   });
 
-  it('absolutizes every url to https://claude.com/blog/...', async () => {
+  it('absolutizes every url to https://claude.com/resources/articles/...', async () => {
     vi.stubGlobal('fetch', makeFetchMock());
     const { getClaudeArticles } = await freshScraper();
     const articles = await getClaudeArticles();
     for (const a of articles) {
-      expect(a.url.startsWith('https://claude.com/blog/')).toBe(true);
+      expect(a.url.startsWith('https://claude.com/resources/articles/')).toBe(true);
     }
   });
 
@@ -243,23 +243,23 @@ describe('getClaudeArticles — parsing', () => {
   it('de-duplicates by slug (a repeated card appears once)', async () => {
     // Inject a duplicate of the first slug; it must not appear twice.
     const dupIndex = `<!doctype html><html><body><main>
-      <a href="/blog/${SLUGS[0]}">Dup A</a>
-      <a href="/blog/${SLUGS[0]}">Dup A again</a>
+      <a href="/resources/articles/${SLUGS[0]}">Dup A</a>
+      <a href="/resources/articles/${SLUGS[0]}">Dup A again</a>
       ${SLUGS.slice(1)
-        .map((s, i) => `<a href="/blog/${s}">Card ${i}</a>`)
+        .map((s, i) => `<a href="/resources/articles/${s}">Card ${i}</a>`)
         .join('\n')}
     </main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(dupIndex));
-      const m = url.match(/\/blog\/([^/?#]+)/);
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(dupIndex));
+      const m = url.match(/\/resources\/articles\/([^/?#]+)/);
       const slug = m ? m[1] : 'x';
       return Promise.resolve(htmlResponse(articleHtml(slug, SLUGS.indexOf(slug))));
     });
     vi.stubGlobal('fetch', fetchMock);
     const { getClaudeArticles } = await freshScraper();
     const articles = await getClaudeArticles();
-    const slugs = articles.map((a) => a.url.replace(`${ORIGIN}/blog/`, ''));
+    const slugs = articles.map((a) => a.url.replace(`${ORIGIN}/resources/articles/`, ''));
     expect(new Set(slugs).size).toBe(slugs.length); // no dupes
     expect(slugs[0]).toBe(SLUGS[0]); // newest still surfaces first
   });
@@ -275,10 +275,10 @@ describe('getClaudeArticles — parsing', () => {
       })}</script></head><body></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) {
+      if (url === `${ORIGIN}/resources/articles`) {
         return Promise.resolve(
           htmlResponse(
-            `<main><a href="/blog/only-one">Only One</a></main>`
+            `<main><a href="/resources/articles/only-one">Only One</a></main>`
           )
         );
       }
@@ -298,10 +298,10 @@ describe('getClaudeArticles — full body extraction', () => {
   function singleArticleScraper(articlePage: string) {
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) {
+      if (url === `${ORIGIN}/resources/articles`) {
         return Promise.resolve(
           htmlResponse(
-            `<main><a href="/blog/the-post">The Post</a><time datetime="${isoFor(0)}"></time></main>`
+            `<main><a href="/resources/articles/the-post">The Post</a><time datetime="${isoFor(0)}"></time></main>`
           )
         );
       }
@@ -372,14 +372,14 @@ describe('getClaudeArticles — junk filtering', () => {
     const idx = `<!doctype html><html><body><main>
       <article>
         <h2>Claude Ships Something Big</h2>
-        <a href="/blog/big-ship">Claude Ships Something Big</a>
-        <a href="/blog/big-ship">Read more</a>
+        <a href="/resources/articles/big-ship">Claude Ships Something Big</a>
+        <a href="/resources/articles/big-ship">Read more</a>
         <time datetime="${isoFor(0)}"></time>
       </article>
     </main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
       return Promise.resolve(htmlResponse(articleHtml('big-ship', 0)));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -395,13 +395,13 @@ describe('getClaudeArticles — junk filtering', () => {
     const idx = `<!doctype html><html><body><main>
       <article>
         <h3>Heading-Derived Title</h3>
-        <a href="/blog/heading-only">Read more</a>
+        <a href="/resources/articles/heading-only">Read more</a>
         <time datetime="${isoFor(0)}"></time>
       </article>
     </main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
       return Promise.resolve(htmlResponse(articleHtml('heading-only', 0)));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -412,16 +412,16 @@ describe('getClaudeArticles — junk filtering', () => {
     expect(articles[0].title).toBe('Heading-Derived Title');
   });
 
-  it('excludes /blog/category/* and /blog/tag/* listing links', async () => {
+  it('excludes category/* and tag/* listing links', async () => {
     const idx = `<!doctype html><html><body><main>
-      <a href="/blog/real-post">Real Post</a><time datetime="${isoFor(0)}"></time>
-      <a href="/blog/category/announcements">Announcements</a>
-      <a href="/blog/tag/research">Research</a>
-      <a href="/blog/author/team">Team</a>
+      <a href="/resources/articles/real-post">Real Post</a><time datetime="${isoFor(0)}"></time>
+      <a href="/resources/articles/category/announcements">Announcements</a>
+      <a href="/resources/articles/tag/research">Research</a>
+      <a href="/resources/articles/author/team">Team</a>
     </main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
       return Promise.resolve(htmlResponse(articleHtml('real-post', 0)));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -429,7 +429,7 @@ describe('getClaudeArticles — junk filtering', () => {
     const articles = await getClaudeArticles();
 
     expect(articles).toHaveLength(1);
-    expect(articles[0].url).toBe(`${ORIGIN}/blog/real-post`);
+    expect(articles[0].url).toBe(`${ORIGIN}/resources/articles/real-post`);
     const slugs = articles.map((a) => a.url);
     expect(slugs.some((u) => u.includes('/category/'))).toBe(false);
     expect(slugs.some((u) => u.includes('/tag/'))).toBe(false);
@@ -438,13 +438,13 @@ describe('getClaudeArticles — junk filtering', () => {
 
   it('dedupes two anchors to the same slug, keeping the non-generic title', async () => {
     const idx = `<!doctype html><html><body><main>
-      <a href="/blog/dup-slug">Learn more</a>
-      <a href="/blog/dup-slug">The Authoritative Title</a>
+      <a href="/resources/articles/dup-slug">Learn more</a>
+      <a href="/resources/articles/dup-slug">The Authoritative Title</a>
       <time datetime="${isoFor(0)}"></time>
     </main></body></html>`;
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(idx));
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(idx));
       return Promise.resolve(htmlResponse(articleHtml('dup-slug', 0)));
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -467,7 +467,7 @@ describe('getClaudeArticles — caching', () => {
     const first = await getClaudeArticles();
     const callsAfterFirst = fetchMock.mock.calls.length;
     const validCandidateCount = SLUGS.length;
-    expect(callsAfterFirst).toBe(1 + validCandidateCount); // 1 index + N candidate bodies
+    expect(callsAfterFirst).toBe(2 + validCandidateCount); // feed + 1 index + N candidate bodies
     const summaryCallsAfterFirst = createMock.mock.calls.length;
     expect(summaryCallsAfterFirst).toBe(validCandidateCount); // one summary per article
 
@@ -506,8 +506,8 @@ describe('getClaudeArticles — resilience', () => {
     const badSlug = SLUGS[2];
     const fetchMock = vi.fn((input: string | URL) => {
       const url = typeof input === 'string' ? input : input.toString();
-      if (url === `${ORIGIN}/blog`) return Promise.resolve(htmlResponse(indexHtml()));
-      const m = url.match(/\/blog\/([^/?#]+)/);
+      if (url === `${ORIGIN}/resources/articles`) return Promise.resolve(htmlResponse(indexHtml()));
+      const m = url.match(/\/resources\/articles\/([^/?#]+)/);
       const slug = m ? m[1] : 'x';
       if (slug === badSlug) return Promise.resolve(htmlResponse('boom', false, 500));
       return Promise.resolve(htmlResponse(articleHtml(slug, SLUGS.indexOf(slug))));
@@ -519,7 +519,7 @@ describe('getClaudeArticles — resilience', () => {
     expect(articles).toHaveLength(SLUGS.length); // whole feed survives
     const degraded = articles.find((a) => a.url.endsWith(badSlug))!;
     expect(degraded).toBeDefined();
-    expect(degraded.url).toBe(`${ORIGIN}/blog/${badSlug}`); // index title/url kept
+    expect(degraded.url).toBe(`${ORIGIN}/resources/articles/${badSlug}`); // index title/url kept
     expect(degraded.description).toBe(''); // body left empty
     expect(degraded.body).toBe('');
     // The others still have descriptions.
@@ -551,7 +551,7 @@ describe('buildArticleContext', () => {
     const { buildArticleContext } = await freshScraper();
     const articles = Array.from({ length: 24 }, (_, i) => ({
       title: `Post ${i}`,
-      url: `https://claude.com/blog/post-${i}`,
+      url: `https://claude.com/resources/articles/post-${i}`,
       pubDate: `2026-06-${String(24 - i).padStart(2, '0')}T00:00:00.000Z`,
       description: `desc ${i}`,
       body: `FULLBODY-${i} `.repeat(200), // large; must NOT leak into context
@@ -570,7 +570,7 @@ describe('buildArticleContext', () => {
     const big = 'x'.repeat(700); // a maxed-out summary
     const articles = Array.from({ length: 40 }, (_, i) => ({
       title: `Post ${i}`,
-      url: `https://claude.com/blog/post-${i}`,
+      url: `https://claude.com/resources/articles/post-${i}`,
       pubDate: '2026-06-01T00:00:00.000Z',
       description: 'd',
       body: 'BODY'.repeat(500),
@@ -630,7 +630,7 @@ describe('getClaudeArticles — freshness, force, observable staleness', () => {
     const { getClaudeArticles } = await freshScraper();
 
     const indexCalls = () =>
-      fetchMock.mock.calls.filter((c) => String(c[0]) === `${ORIGIN}/blog`).length;
+      fetchMock.mock.calls.filter((c) => String(c[0]) === `${ORIGIN}/resources/articles`).length;
 
     await getClaudeArticles();
     expect(indexCalls()).toBe(1);

@@ -7,7 +7,7 @@ vi.mock('@anthropic-ai/sdk', () => ({
   default: vi.fn(() => ({ messages: { create: createMock } })),
 }));
 
-const INDEX_HTML = `<a href="/blog/post-one">Post One</a>`;
+const INDEX_HTML = `<a href="/resources/articles/post-one">Post One</a>`;
 
 function articleHtml(ogImage: string | null): string {
   const og = ogImage ? `<meta property="og:image" content="${ogImage}">` : '';
@@ -25,7 +25,7 @@ function articleHtml(ogImage: string | null): string {
 function stubFetch(article: string): void {
   global.fetch = vi.fn((url: string | URL) => {
     const u = String(url);
-    const body = u.endsWith('/blog') ? INDEX_HTML : article;
+    const body = u.endsWith('/resources/articles') ? INDEX_HTML : article;
     return Promise.resolve({ ok: true, status: 200, text: async () => body } as Response);
   }) as unknown as typeof fetch;
 }

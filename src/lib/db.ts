@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import type { Article } from './scraper';
+import { slugFromUrl } from './slug';
 import type { ArticleDigest } from './types';
 
 export interface ArticleRow extends Article {
@@ -19,7 +20,13 @@ const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 // transaction-mode pooling hands each query a different backend, so prepared statements can't be
 // reused. `max: 1` keeps per-instance connections minimal; the client is module-scoped so warm
 // invocations reuse it.
-const raw = url ? postgres(url, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10 }) : null;
+// Created on first query, not at import: `next build` imports every route, and in CI
+// `vercel pull` supplies `[SENSITIVE]` in place of the real URL, which postgres() rejects.
+let client: postgres.Sql | null = null;
+function getClient(connectionString: string): postgres.Sql {
+  client ??= postgres(connectionString, { prepare: false, max: 1, idle_timeout: 20, connect_timeout: 10 });
+  return client;
+}
 
 // The transaction pooler also cannot handle PIPELINED queries: when more queries are in
 // flight than pool connections, postgres.js pipelines the overflow onto a busy socket and
@@ -29,9 +36,9 @@ const raw = url ? postgres(url, { prepare: false, max: 1, idle_timeout: 20, conn
 // `sql` keeps the tagged-template call shape — null when unconfigured, so every export
 // no-ops (pure live-scrape fallback).
 let queue: Promise<unknown> = Promise.resolve();
-const sql = raw
+const sql = url
   ? (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
-      const run = queue.then(() => raw(strings, ...(values as never[])));
+      const run = queue.then(() => getClient(url)(strings, ...(values as never[])));
       queue = run.then(
         () => undefined,
         () => undefined
@@ -49,11 +56,7 @@ export function isDbConfigured(): boolean {
   return sql !== null;
 }
 
-/** Canonical slug derivation (PK). Mirrors the blog URL shape. */
-export function slugFromUrl(u: string): string {
-  const m = u.match(/\/blog\/([^/?#]+)/);
-  return m ? m[1] : u;
-}
+export { slugFromUrl };
 
 let schemaReady: Promise<void> | null = null;
 export async function ensureSchema(): Promise<void> {
@@ -239,10 +242,12 @@ export async function upsertArticles(rows: ArticleRow[]): Promise<void> {
   }
 }
 
-export async function deleteMissing(keepSlugs: string[]): Promise<void> {
-  if (!sql || keepSlugs.length === 0) return; // empty list → never wipe the table
+/** Keep the `keep` newest articles by publish date (dateless last) and delete the rest. */
+export async function pruneToLatest(keep: number): Promise<void> {
+  if (!sql) return;
   await ensureSchema();
-  await sql`DELETE FROM articles WHERE slug <> ALL(${keepSlugs})`;
+  await sql`DELETE FROM articles WHERE slug NOT IN (
+    SELECT slug FROM articles ORDER BY pub_date DESC NULLS LAST, slug LIMIT ${keep})`;
 }
 
 export async function readMeta(): Promise<KbMeta> {

@@ -25,3 +25,5 @@ export async function GET(req: Request) {
 }
 
 export const dynamic = 'force-dynamic';
+// A catch-up run summarizes and digests dozens of new posts in one go.
+export const maxDuration = 300;
